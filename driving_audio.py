@@ -43,6 +43,7 @@ class DrivingAudioSource:
     resolved_vae_sample_rate: int
     contract: dict[str, Any]
     combined_hash: str
+    exact: bool = False
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,7 @@ def prepare_driving_audio_source(
     *,
     target_frames: int,
     fps: int,
+    exact: bool = False,
 ) -> DrivingAudioSource | None:
     """Prepare only the effective target-duration prefix; never pad a short source."""
     if audio is None:
@@ -111,7 +113,11 @@ def prepare_driving_audio_source(
         "resampled_sha256": _tensor_sha256(resampled),
         "preprocess_version": DRIVING_AUDIO_PREPROCESS_VERSION,
     }
+    if exact:
+        # Only exact runs carry the key, so saved guide runs keep their identity.
+        contract["driving_audio_mode"] = "exact"
     return DrivingAudioSource(
+        exact=bool(exact),
         source_audio=source_audio,
         resampled_waveform=resampled,
         resolved_vae_sample_rate=resolved_rate,
@@ -153,6 +159,76 @@ def slice_driving_audio_latent(
     if latent_end <= latent_start:
         return None
     return assets.audio_latent[..., latent_start:latent_end].clone()
+
+
+def apply_exact_audio(
+    latent: dict,
+    track_latent: torch.Tensor | None,
+    *,
+    source_frame: int,
+    fps: int,
+) -> dict:
+    """Write the track into the chunk's audio latent and lock it in the noise mask.
+
+    Guide audio only orients the model; a zero audio mask is what makes the
+    picture follow the track. Steps the track does not cover stay generated.
+    """
+    if track_latent is None:
+        return latent
+    video, audio = latent["samples"].unbind()
+    if track_latent.shape[1:-1] != audio.shape[1:-1]:
+        raise ValueError(
+            f"anchoring guide audio: audio latent {tuple(track_latent.shape)} "
+            f"does not fit the chunk audio {tuple(audio.shape)}"
+        )
+    start = max(0, round(int(source_frame) * H3_AUDIO_LATENT_FPS / int(fps)))
+    covered = min(int(audio.shape[-1]), int(track_latent.shape[-1]) - start)
+    if covered <= 0:
+        return latent
+
+    import comfy.nested_tensor
+
+    mixed = audio.clone()
+    mixed[..., :covered] = track_latent[..., start : start + covered].to(audio)
+    existing = latent.get("noise_mask")
+    if existing is None:
+        video_mask = torch.ones_like(video[:, :1])
+        audio_mask = torch.ones_like(audio[:, :1])
+    else:
+        video_mask, audio_mask = existing.unbind()
+        audio_mask = audio_mask.clone()
+    audio_mask[..., :covered] = 0
+
+    result = dict(latent)
+    result["samples"] = comfy.nested_tensor.NestedTensor((video, mixed))
+    result["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
+    return result
+
+
+def apply_driving_audio(
+    assets: DrivingAudioAssets | None,
+    conditioning: list,
+    latent: dict,
+    *,
+    cumulative_retained_before: int,
+    total_frames: int,
+    trim_frames: int,
+    fps: int,
+) -> tuple[list, dict]:
+    """Guide the chunk with its slice of the track, or lock the slice into it."""
+    if assets is not None and assets.source.exact:
+        source_frame = max(0, int(cumulative_retained_before) - int(trim_frames))
+        return conditioning, apply_exact_audio(
+            latent, assets.audio_latent, source_frame=source_frame, fps=fps
+        )
+    guide = slice_driving_audio_latent(
+        assets,
+        cumulative_retained_before=cumulative_retained_before,
+        total_frames=total_frames,
+        trim_frames=trim_frames,
+        fps=fps,
+    )
+    return attach_driving_audio(conditioning, guide), latent
 
 
 def combine_driving_audio_identity(

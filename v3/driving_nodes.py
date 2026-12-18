@@ -227,6 +227,8 @@ class H3ContinuumSamplerV34(H3ContinuumSamplerProduction):
         from ..reference_video import prepare_reference_video_source
         from ..temporal import align_frame_count_up
 
+        # Read from kwargs: the run() signature is pinned by the public contract.
+        driving_audio_mode = kwargs.pop("driving_audio_mode", "guide")
         target_frames = round(
             int(kwargs["chunks"]) * float(kwargs["chunk_seconds"]) * FPS
         )
@@ -235,6 +237,7 @@ class H3ContinuumSamplerV34(H3ContinuumSamplerProduction):
             audio_vae,
             target_frames=target_frames,
             fps=FPS,
+            exact=driving_audio_mode == "exact",
         )
         video_reference_mode = kwargs.pop("video_reference_mode", "Repeat Reference")
         if reference_video_1 is not None and video_reference_mode == "Follow Timeline":
@@ -848,6 +851,17 @@ class H3ContinuumSamplerV39(H3ContinuumSamplerV38):
             REFERENCE_IMAGES_V39_TYPE,
             {"display_name": "Reference Images (Optional)",
              "tooltip": "Connect H3 Continuum Reference Images V3.9; assign chunks there."},
+        )
+        optional["driving_audio_mode"] = (
+            ["guide", "exact"],
+            {
+                "default": "guide",
+                "display_name": "Driving Audio Mode",
+                "tooltip": (
+                    "guide: the track only orients the picture. exact: the track is "
+                    "locked into each chunk so mouths follow it."
+                ),
+            },
         )
         schema["optional"] = optional
         return schema

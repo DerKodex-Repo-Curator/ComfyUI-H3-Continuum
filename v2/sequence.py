@@ -20,10 +20,9 @@ from ..constants import (
 )
 from ..continuation import POLICY_REPLACE, prepare_conditioning
 from ..driving_audio import (
-    attach_driving_audio,
+    apply_driving_audio,
     combine_driving_audio_identity,
     encode_driving_audio,
-    slice_driving_audio_latent,
 )
 from ..guide_timeline import (
     attach_still_image_guide,
@@ -702,7 +701,7 @@ def _run_runtime_internal(*,model:Any,clip:Any,video_vae:Any,audio_vae:Any,sampl
             reuse_notes.insert(0,"Reference Audio 1 conditioning: persistent across all chunks.")
         if reference_audio_warning: reuse_notes.append(reference_audio_warning)
     if driving_audio_source is not None:
-        reuse_notes.insert(0,"Driving Audio: absolute-time guide slices enabled; original audio is preserved for final output.")
+        reuse_notes.insert(0,"Driving Audio: exact mode, the track is locked into each chunk; original audio is preserved for final output." if driving_audio_source.exact else "Driving Audio: absolute-time guide slices enabled; original audio is preserved for final output.")
     if reference_video_source is not None:
         if following_video:
             reuse_notes.insert(0, "Timeline Video: Follow Timeline (Experimental), "
@@ -1143,8 +1142,7 @@ def _run_runtime_internal(*,model:Any,clip:Any,video_vae:Any,audio_vae:Any,sampl
                 f"{guide_target['context_prefix_frames']}, resolved_frame_index="
                 f"{guide_target['resolved_frame_index']}"
             )
-        driving_audio_latent=slice_driving_audio_latent(driving_audio_assets,cumulative_retained_before=retained_frames,total_frames=int(chunk_plan["total_frames"]),trim_frames=int(chunk_plan["trim_frames"]),fps=FPS)
-        conditioning=attach_driving_audio(conditioning,driving_audio_latent)
+        conditioning,latent=apply_driving_audio(driving_audio_assets,conditioning,latent,cumulative_retained_before=retained_frames,total_frames=int(chunk_plan["total_frames"]),trim_frames=int(chunk_plan["trim_frames"]),fps=FPS)
         clone_kwargs={"strict":bool(strict_compatibility),"debug":bool(debug),"chunk_index":clip_index,"context_frames":context_frames if context_interop_emitted else None}
         if layout_validation_profiler is not None: clone_kwargs["validation_profiler"]=layout_validation_profiler
         if packed_row_planner is not None: clone_kwargs["packed_row_planner"]=packed_row_planner
@@ -1443,8 +1441,7 @@ def _run_runtime_internal(*,model:Any,clip:Any,video_vae:Any,audio_vae:Any,sampl
                 f"{guide_target['context_prefix_frames']}, resolved_frame_index="
                 f"{guide_target['resolved_frame_index']}, terminal_merged=true"
             )
-        driving_audio_latent=slice_driving_audio_latent(driving_audio_assets,cumulative_retained_before=retained_frames,total_frames=physical_frames,trim_frames=physical_context_frames,fps=FPS)
-        conditioning=attach_driving_audio(conditioning,driving_audio_latent)
+        conditioning,latent=apply_driving_audio(driving_audio_assets,conditioning,latent,cumulative_retained_before=retained_frames,total_frames=physical_frames,trim_frames=physical_context_frames,fps=FPS)
         if not terminal_reused:
             chunk_model=clone_model_for_chunk(
                 model,
