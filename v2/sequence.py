@@ -19,6 +19,7 @@ from ..constants import (
     PROMPT_MODE_FIXED,
 )
 from ..continuation import POLICY_REPLACE, prepare_conditioning
+from .. import chunk_loras
 from ..driving_audio import (
     apply_driving_audio,
     combine_driving_audio_identity,
@@ -121,6 +122,10 @@ def _preserved_prefix(*,session,prompt_hashes,chunks,reroll_from_chunk,width,hei
     if reroll_from_chunk<0 or reroll_from_chunk>chunks: raise SessionValidationError("reroll_from_chunk must be 0 or a valid one-based chunk index")
     limit=min(len(session["chunks"]),chunks)
     if routed_limit is not None: limit=min(limit,routed_limit)
+    lora_limit=chunk_loras.reusable_prefix(session.get("settings") or {},limit=limit)
+    if lora_limit<limit:
+        notes.append(f"session reuse stopped before chunk {lora_limit+1}: chunk LoRAs changed")
+        limit=lora_limit
     if reroll_from_chunk>0: limit=min(limit,reroll_from_chunk-1)
     preserved=[]
     for index in range(limit):
@@ -702,6 +707,7 @@ def _run_runtime_internal(*,model:Any,clip:Any,video_vae:Any,audio_vae:Any,sampl
         if reference_audio_warning: reuse_notes.append(reference_audio_warning)
     if driving_audio_source is not None:
         reuse_notes.insert(0,"Driving Audio: exact mode, the track is locked into each chunk; original audio is preserved for final output." if driving_audio_source.exact else "Driving Audio: absolute-time guide slices enabled; original audio is preserved for final output.")
+    if chunk_loras.report(): reuse_notes.insert(0,chunk_loras.report())
     if reference_video_source is not None:
         if following_video:
             reuse_notes.insert(0, "Timeline Video: Follow Timeline (Experimental), "
@@ -1147,7 +1153,7 @@ def _run_runtime_internal(*,model:Any,clip:Any,video_vae:Any,audio_vae:Any,sampl
         if layout_validation_profiler is not None: clone_kwargs["validation_profiler"]=layout_validation_profiler
         if packed_row_planner is not None: clone_kwargs["packed_row_planner"]=packed_row_planner
         if not reusing_group:
-            chunk_model=clone_model_for_chunk(model,**clone_kwargs)
+            chunk_model=clone_model_for_chunk(chunk_loras.model_for_chunk(model,sequence_index+1),**clone_kwargs)
         if memory_collector is not None:
             capture_memory(memory_collector, "finish_phase", phase="group_prepare", physical_group=sequence_index+1, logical_chunks=(sequence_index+1,))
             capture_memory(memory_collector, "start_phase", phase="refine_context", physical_group=sequence_index+1, logical_chunks=(sequence_index+1,))
@@ -1444,7 +1450,7 @@ def _run_runtime_internal(*,model:Any,clip:Any,video_vae:Any,audio_vae:Any,sampl
         conditioning,latent=apply_driving_audio(driving_audio_assets,conditioning,latent,cumulative_retained_before=retained_frames,total_frames=physical_frames,trim_frames=physical_context_frames,fps=FPS)
         if not terminal_reused:
             chunk_model=clone_model_for_chunk(
-                model,
+                chunk_loras.model_for_chunk(model,*terminal_logical_chunks),
                 strict=bool(strict_compatibility),
                 debug=bool(debug),
                 chunk_index=physical_clip_index,
@@ -1666,6 +1672,7 @@ def _run_runtime_internal(*,model:Any,clip:Any,video_vae:Any,audio_vae:Any,sampl
         if continuation_transport!=REFERENCE_CONTEXT_V1: settings["continuation_transport"]=continuation_transport
         if reference_audio_source is not None: settings["reference_audio_contract"]=reference_audio_source.contract
         if driving_audio_source is not None: settings["driving_audio_contract"]=driving_audio_source.contract
+        if chunk_loras.active_contracts(): settings["chunk_lora_contracts"]=chunk_loras.active_contracts()
         if reference_video_source is not None: settings["reference_video_contract"]=reference_video_source.contract
         if timeline_video_source is not None: settings["timeline_video_contract"]=timeline_video_source.contract
         if guide_source is not None: settings["guide_contract"]=dict(guide_source.contract)

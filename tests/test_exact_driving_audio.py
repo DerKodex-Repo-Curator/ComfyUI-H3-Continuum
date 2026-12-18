@@ -114,6 +114,6 @@ def test_exact_mode_locks_the_latent_and_attaches_no_guide():
 
 def test_the_public_sampler_offers_the_mode_last_and_off():
     optional = H3ContinuumSamplerV39.INPUT_TYPES()["optional"]
-    assert list(optional)[-1] == "driving_audio_mode"
+    assert list(optional)[-2] == "driving_audio_mode"
     assert optional["driving_audio_mode"][0] == ["guide", "exact"]
     assert optional["driving_audio_mode"][1]["default"] == "guide"

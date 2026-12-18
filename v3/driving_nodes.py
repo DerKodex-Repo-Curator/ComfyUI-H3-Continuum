@@ -16,6 +16,7 @@ from ..constants import (
     normalize_continuity_mode,
     normalize_diagnostics_mode,
 )
+from .. import chunk_loras
 from ..driving_audio import prepare_driving_audio_source, slice_review_source_audio
 from ..guide_timeline import (
     GUIDE_TYPE,
@@ -229,6 +230,8 @@ class H3ContinuumSamplerV34(H3ContinuumSamplerProduction):
 
         # Read from kwargs: the run() signature is pinned by the public contract.
         driving_audio_mode = kwargs.pop("driving_audio_mode", "guide")
+        chunk_lora_text = kwargs.pop("chunk_loras", "")
+        lora_plan = chunk_loras.build_plan(chunk_lora_text, chunks=int(kwargs["chunks"]))
         target_frames = round(
             int(kwargs["chunks"]) * float(kwargs["chunk_seconds"]) * FPS
         )
@@ -259,15 +262,16 @@ class H3ContinuumSamplerV34(H3ContinuumSamplerProduction):
                 output_height=int(kwargs["height"]),
                 size_mode=str(video_reference_size),
             )
-        outputs = super().run(
-            reference_audio_1=reference_audio_1,
-            reference_audio_vae=reference_audio_vae,
-            driving_audio_source=source,
-            driving_audio_vae=audio_vae,
-            reference_video_source=reference_video_source,
-            capture_refine_context=bool(capture_refine_context),
-            **kwargs,
-        )
+        with chunk_loras.active(lora_plan):
+            outputs = super().run(
+                reference_audio_1=reference_audio_1,
+                reference_audio_vae=reference_audio_vae,
+                driving_audio_source=source,
+                driving_audio_vae=audio_vae,
+                reference_video_source=reference_video_source,
+                capture_refine_context=bool(capture_refine_context),
+                **kwargs,
+            )
         selected_audio = _copy_audio(source.source_audio) if source is not None else None
         if selected_audio is not None and len(outputs) >= 3 and isinstance(outputs[2], dict):
             assembly_plan = dict(outputs[2])
@@ -860,6 +864,18 @@ class H3ContinuumSamplerV39(H3ContinuumSamplerV38):
                 "tooltip": (
                     "guide: the track only orients the picture. exact: the track is "
                     "locked into each chunk so mouths follow it."
+                ),
+            },
+        )
+        optional["chunk_loras"] = (
+            "STRING",
+            {
+                "default": "",
+                "multiline": True,
+                "display_name": "Chunk LoRAs",
+                "tooltip": (
+                    "One 'chunk: file:strength' per line, model only. Chunks count from 1. "
+                    "Empty keeps every chunk on the incoming model."
                 ),
             },
         )

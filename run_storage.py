@@ -25,6 +25,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from . import chunk_loras
 from .branch_provenance import (
     BRANCH_PROVENANCE_VERSION,
     TAKE_ACTION_AUTOMATIC,
@@ -195,7 +196,7 @@ def _review_contract_mismatches(stored: dict, current: dict) -> list[str]:
     # Match the inputs to _nonce_lineage_hash, not derived nonce/branch fields.
     for key in (
         "global", "chunk_count", "prompt_mode", "prompt_hashes",
-        "last_frame_hash", "timeline_video_chunk_contracts",
+        "last_frame_hash", "timeline_video_chunk_contracts", "chunk_lora_contracts",
     ):
         compare(stored.get(key), current.get(key), key)
     return result
@@ -1250,6 +1251,9 @@ def _apply_nonce_contract(
         timeline_chunks = result.get("timeline_video_chunk_contracts") or []
         if position < len(timeline_chunks):
             chunk_contract["timeline_video"] = dict(timeline_chunks[position])
+        lora_chunks = result.get("chunk_lora_contracts") or []
+        if position < len(lora_chunks) and lora_chunks[position]:
+            chunk_contract["chunk_loras"] = list(lora_chunks[position])
         chunk_contracts.append(chunk_contract)
         chunk_hashes.append(_hash(chunk_contract))
     result.update(
@@ -1286,6 +1290,8 @@ def _nonce_lineage_hash(
             else contract.get("timeline_video_chunk_contracts") or []
         ),
     }
+    if contract.get("chunk_lora_contracts"):
+        identity["chunk_lora_contracts"] = contract["chunk_lora_contracts"]
     if "reference_group_contracts" in contract:
         identity["reference_group_hashes"] = [
             record["sha256"] for record in contract["reference_group_contracts"]
@@ -1537,6 +1543,9 @@ def build_sampling_contract(
             ),
         )
         contract["reference_group_contracts"] = routed_groups
+    lora_contracts = chunk_loras.active_contracts()
+    if lora_contracts:
+        contract["chunk_lora_contracts"] = lora_contracts
     lineage_sha256 = _nonce_lineage_hash(
         contract,
         timeline_video_chunk_contracts=timeline_chunk_contracts,
